@@ -92,3 +92,13 @@ def test_runs_once_a_night(store):
     assert nightly.is_due(tomorrow)
     store.set("last_review_day", tomorrow.date().isoformat())
     assert not nightly.is_due(tomorrow)
+
+
+def test_update_by_hand_after_midnight_does_not_replace_the_night(store):
+    talk(store, "x")
+    nightly = Nightly(FakeClaude(review={"new": [], "again": [], "merge": []}), store)
+    today = datetime.now()
+    asyncio.run(nightly.run(now=today.replace(hour=0, minute=8)))
+    assert nightly.is_due(today.replace(hour=3, minute=30))
+    asyncio.run(nightly.run(now=today.replace(hour=3, minute=30)))
+    assert not nightly.is_due(today.replace(hour=12, minute=0))

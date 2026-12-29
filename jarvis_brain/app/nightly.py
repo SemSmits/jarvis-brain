@@ -106,7 +106,7 @@ class Nightly:
             return False
         return self._store.get("last_review_day") != now.date().isoformat()
 
-    async def run(self) -> dict[str, int]:
+    async def run(self, now: datetime | None = None) -> dict[str, int]:
         """Review everything that is new. Raises when Claude cannot be reached; nothing is lost then."""
         async with self._lock:
             total = {"new": 0, "again": 0, "merge": 0, "skipped": 0}
@@ -123,8 +123,10 @@ class Nightly:
                 self._store.mark_reviewed([turn.id for turn in turns])
                 total = {key: total[key] + counts[key] for key in total}
             purged = self._store.purge()
-            now = datetime.now()
-            self._store.set("last_review_day", now.date().isoformat())
+            now = now or datetime.now()
+            # An update by hand just after midnight does not replace the one later that night.
+            if now.time() >= START:
+                self._store.set("last_review_day", now.date().isoformat())
             self._store.set("last_review_at", now.isoformat(timespec="minutes"))
             _LOGGER.info(
                 "review: %(new)d new, %(again)d again, %(merge)d merged, %(skipped)d skipped", total
