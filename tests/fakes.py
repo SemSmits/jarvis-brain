@@ -2,15 +2,13 @@
 
 import json
 
-from app.homeassistant import Toolbox, ToolResult
 
-
-def text_events(*parts):
+def text_events(*parts, stop="end_turn"):
     yield {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}
     for part in parts:
         yield {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": part}}
     yield {"type": "content_block_stop", "index": 0}
-    yield {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}
+    yield {"type": "message_delta", "delta": {"stop_reason": stop}}
 
 
 def tool_events(*calls):
@@ -26,34 +24,38 @@ def tool_events(*calls):
 class FakeClaude:
     """Plays back scripted answers; the last one repeats."""
 
-    def __init__(self, *answers, error=None):
+    def __init__(self, *answers, error=None, review=None):
         self.answers = [list(a) for a in answers]
         self.error = error
+        self.review = review
         self.requests = []
+        self.prompts = []
 
-    async def stream(self, accumulator, system, messages, tools, allow_tools=True):
+    async def stream(self, accumulator, system, messages, tools, allow_tools=True, container=None):
         self.requests.append(
-            {"system": system, "messages": list(messages), "tools": tools, "allow_tools": allow_tools}
+            {
+                "system": "\n".join(block["text"] for block in system),
+                "messages": json.loads(json.dumps(messages)),
+                "tools": [tool["name"] for tool in tools],
+                "allow_tools": allow_tools,
+            }
         )
         if self.error:
             raise self.error
-        events = self.answers[min(len(self.requests), len(self.answers)) - 1]
-        for event in events:
+        for event in self.answers[min(len(self.requests), len(self.answers)) - 1]:
             if text := accumulator.feed(event):
                 yield text
 
-
-class FakeHome:
-    def __init__(self, result=ToolResult("done"), error=None):
-        self.result = result
-        self.error = error
-        self.calls = []
-
-    async def toolbox(self):
+    async def structured(self, system, prompt, schema):
+        self.prompts.append(prompt)
         if self.error:
             raise self.error
-        return Toolbox([{"name": "HassTurnOn", "description": "", "input_schema": {}}], "Lamp: desk")
+        return self.review() if callable(self.review) else self.review
 
-    async def call(self, name, arguments):
-        self.calls.append((name, arguments))
-        return self.result
+
+class FakeGuestMode:
+    def __init__(self, on=False):
+        self.on = on
+
+    async def is_on(self):
+        return self.on

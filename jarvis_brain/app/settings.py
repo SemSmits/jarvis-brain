@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 OPTIONS_PATH = Path("/data/options.json")
+DATABASE_PATH = Path("/data/jarvis.db")
 
 
 @dataclass(frozen=True)
@@ -13,6 +14,10 @@ class Settings:
     model: str = "claude-haiku-5-5"
     effort: str = "high"
     thinking: bool = True
+    web: bool = True
+    country: str = "NL"
+    nightly_model: str = "claude-sonnet-5-6"
+    guest_mode_entity: str = "input_boolean.jarvis_gastmodus"
     max_tokens: int = 6000
 
     @classmethod

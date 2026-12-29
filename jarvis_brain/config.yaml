@@ -1,7 +1,7 @@
 name: Jarvis Brain
-version: "0.1.0"
+version: "1.0.0"
 slug: jarvis_brain
-description: A self-built brain for the Jarvis voice assistant
+description: A self-built brain with a memory for the Jarvis voice assistant
 url: https://github.com/SemSmits/jarvis-brain
 arch:
   - amd64
@@ -9,13 +9,26 @@ arch:
 startup: application
 boot: auto
 homeassistant_api: true
+ingress: true
+ingress_port: 11434
+ingress_entry: memory
+panel_icon: mdi:brain
+panel_title: Jarvis geheugen
 options:
   anthropic_api_key: ""
   model: claude-haiku-5-5
   effort: high
   thinking: true
+  web: true
+  country: NL
+  nightly_model: claude-sonnet-5-6
+  guest_mode_entity: input_boolean.jarvis_gastmodus
 schema:
   anthropic_api_key: password
   model: str
   effort: list(low|medium|high)
   thinking: bool
+  web: bool
+  country: match(^[A-Z]{2}$)
+  nightly_model: str
+  guest_mode_entity: match(^input_boolean\.[a-z0-9_]+$)

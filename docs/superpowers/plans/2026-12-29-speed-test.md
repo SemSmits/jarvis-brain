@@ -28,9 +28,9 @@
 
 ## Tasks
 
-- [ ] **1. Claude stream** (`app/claude.py`, `tests/test_claude.py`): `iter_events(lines)`, `MessageAccumulator.feed(event) -> str | None` with `.content` and `.stop_reason`; keeps thinking signatures and tool input.
-- [ ] **2. Home Assistant tools** (`app/homeassistant.py`, `tests/test_homeassistant.py`): `HomeAssistant.toolbox() -> Toolbox`, `HomeAssistant.call(name, arguments) -> ToolResult`; JSON and SSE replies, cached toolbox refreshed in the background.
-- [ ] **3. Agent loop** (`app/agent.py`, `tests/test_agent.py`): `run_agent(llm, home, system, messages) -> AsyncIterator[str]`; parallel tool calls, max 8 rounds.
-- [ ] **4. Ollama endpoint** (`app/main.py`, `app/ollama.py`, `tests/test_ollama.py`, `tests/test_main.py`): `/api/tags`, `/api/show`, `/api/pull`, `/api/chat`.
-- [ ] **5. Packaging** (`config.yaml`, `Dockerfile`, `repository.yaml`, CI).
-- [ ] **6. Measure**: same questions on both agents, compare time to first words and total time.
+- [x] **1. Claude stream** (`app/claude.py`, `tests/test_claude.py`): `iter_events(lines)`, `MessageAccumulator.feed(event) -> str | None` with `.content` and `.stop_reason`; keeps thinking signatures and tool input.
+- [x] **2. Home Assistant tools** (`app/homeassistant.py`, `tests/test_homeassistant.py`): `HomeAssistant.toolbox() -> Toolbox`, `HomeAssistant.call(name, arguments) -> ToolResult`; JSON and SSE replies, cached toolbox refreshed in the background.
+- [x] **3. Agent loop** (`app/agent.py`, `tests/test_agent.py`): `run_agent(llm, home, system, messages) -> AsyncIterator[str]`; parallel tool calls, max 8 rounds.
+- [x] **4. Ollama endpoint** (`app/main.py`, `app/ollama.py`, `tests/test_ollama.py`, `tests/test_main.py`): `/api/tags`, `/api/show`, `/api/pull`, `/api/chat`.
+- [x] **5. Packaging** (`config.yaml`, `Dockerfile`, `repository.yaml`, CI).
+- [x] **6. Measure**: same questions on both agents, compare time to first words and total time.

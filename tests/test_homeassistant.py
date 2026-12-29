@@ -1,69 +1,37 @@
 import asyncio
-import json
 from types import SimpleNamespace
 
-from app.homeassistant import HomeAssistant, parse_reply
-
-REPLIES = {
-    "initialize": {"protocolVersion": "2025-06-18"},
-    "tools/list": {"tools": [{"name": "Hass.TurnOn", "description": "On", "inputSchema": {"type": "object"}}]},
-    "prompts/list": {"prompts": [{"name": "Assist"}]},
-    "prompts/get": {"messages": [{"role": "assistant", "content": {"type": "text", "text": "Lamp: desk"}}]},
-    "tools/call": {"content": [{"type": "text", "text": "done"}], "isError": False},
-}
+from app.homeassistant import GuestMode
 
 
 class FakeHttp:
-    def __init__(self, status=200):
-        self.status = status
-        self.requests = []
+    def __init__(self, *replies):
+        self.replies = list(replies)
 
-    async def post(self, url, headers, json):
-        self.requests.append(json)
-        return SimpleNamespace(
-            status_code=self.status,
-            headers={"content-type": "application/json"},
-            text=dumps({"jsonrpc": "2.0", "id": json["id"], "result": REPLIES[json["method"]]}),
-        )
+    async def get(self, url, headers, timeout):
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        status, state = reply
+        return SimpleNamespace(status_code=status, json=lambda: {"state": state})
 
 
-dumps = json.dumps
+def answers(*replies):
+    mode = GuestMode(FakeHttp(*replies), "token", "input_boolean.x")
+
+    async def ask():
+        return [await mode.is_on() for _ in replies]
+
+    return asyncio.run(ask())
 
 
-def test_toolbox_is_loaded_once_and_translated():
-    async def scenario():
-        http = FakeHttp()
-        home = HomeAssistant(http, "token")
-        toolbox = await home.toolbox()
-        count = len(http.requests)
-        assert await home.toolbox() is toolbox
-        assert len(http.requests) == count
-        return toolbox
-
-    toolbox = asyncio.run(scenario())
-    assert toolbox.tools == [{"name": "Hass_TurnOn", "description": "On", "input_schema": {"type": "object"}}]
-    assert toolbox.instructions == "Lamp: desk"
+def test_switch():
+    assert answers((200, "on"), (200, "off"), (200, "unavailable")) == [True, False, True]
 
 
-def test_call_uses_the_original_name():
-    async def scenario():
-        http = FakeHttp()
-        home = HomeAssistant(http, "token")
-        await home.toolbox()
-        result = await home.call("Hass_TurnOn", {"name": "desk"})
-        assert http.requests[-1]["params"] == {"name": "Hass.TurnOn", "arguments": {"name": "desk"}}
-        return result
-
-    result = asyncio.run(scenario())
-    assert (result.text, result.is_error) == ("done", False)
+def test_no_switch_means_no_guests():
+    assert answers((404, None)) == [False]
 
 
-def test_failed_call_becomes_a_result():
-    result = asyncio.run(HomeAssistant(FakeHttp(status=500), "token").call("x", {}))
-    assert result.is_error
-    assert "500" in result.text
-
-
-def test_event_stream_reply():
-    body = 'event: message\ndata: {"jsonrpc":"2.0","method":"note"}\n\ndata: {"id":1,"result":{"ok":1}}\n'
-    assert parse_reply("text/event-stream", body)["result"] == {"ok": 1}
+def test_unknown_means_guests_until_it_answered_once():
+    assert answers(OSError(), (200, "off"), OSError(), (500, None)) == [True, False, False, False]

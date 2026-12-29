@@ -18,19 +18,9 @@ def test_text_is_passed_on_and_kept():
     assert accumulator.stop_reason == "end_turn"
 
 
-def test_tool_input_is_parsed():
-    accumulator, texts = feed(tool_events(("HassTurnOn", {"name": "desk"})))
-    assert texts == []
-    assert accumulator.content[0]["input"] == {"name": "desk"}
-
-
-def test_tool_without_input_gets_empty_object():
-    events = [
-        {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "input": {}}},
-        {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": ""}},
-        {"type": "content_block_stop", "index": 0},
-    ]
-    assert feed(events)[0].content[0]["input"] == {}
+def test_tool_input_is_parsed_and_may_be_empty():
+    accumulator, _ = feed(tool_events(("HassTurnOn", {"name": "desk"}), ("x", {})))
+    assert [block["input"] for block in accumulator.content] == [{"name": "desk"}, {}]
 
 
 def test_thinking_keeps_its_signature_and_is_not_spoken():
@@ -42,6 +32,25 @@ def test_thinking_keeps_its_signature_and_is_not_spoken():
     accumulator, texts = feed(events)
     assert texts == []
     assert accumulator.content == [{"type": "thinking", "thinking": "hm", "signature": "abc"}]
+
+
+def test_web_search_blocks_citations_and_container_are_kept():
+    accumulator, _ = feed(
+        [
+            {"type": "message_start", "message": {}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "server_tool_use", "input": {}}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '{"query": "x"}'}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "web_search_tool_result", "content": [1]}},
+            {"type": "content_block_stop", "index": 1},
+            {"type": "content_block_start", "index": 2, "content_block": {"type": "text", "text": "", "citations": None}},
+            {"type": "content_block_delta", "index": 2, "delta": {"type": "citations_delta", "citation": {"url": "u"}}},
+            {"type": "message_delta", "delta": {"stop_reason": "pause_turn", "container": {"id": "c1"}}},
+        ]
+    )
+    assert accumulator.content[0]["input"] == {"query": "x"}
+    assert accumulator.content[2]["citations"] == [{"url": "u"}]
+    assert accumulator.container == "c1"
 
 
 def test_error_event_raises():
@@ -60,13 +69,12 @@ def test_iter_events_skips_other_lines():
     assert asyncio.run(collect()) == [{"type": "ping"}]
 
 
-def test_last_round_keeps_tools_but_forbids_them():
+def test_request_has_web_tools_and_can_forbid_tools():
     request = Claude(None, Settings()).build_request([], [], [{"name": "x"}], allow_tools=False)
-    assert request["tools"] == [{"name": "x"}]
+    assert [tool["name"] for tool in request["tools"]] == ["x", "web_search", "web_fetch"]
     assert request["tool_choice"] == {"type": "none"}
 
 
-def test_request_without_tools_or_thinking():
-    request = Claude(None, Settings(thinking=False)).build_request([], [], [])
-    assert "tools" not in request
-    assert "thinking" not in request
+def test_plain_request():
+    request = Claude(None, Settings(thinking=False, web=False)).build_request([], [], [])
+    assert not {"tools", "thinking", "container"} & set(request)

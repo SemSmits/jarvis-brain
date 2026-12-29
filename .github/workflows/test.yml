@@ -15,6 +15,7 @@ jobs:
       - name: Build and start the app
         run: |
           docker build -t jarvis jarvis_brain
-          docker run -d --name jarvis -p 11434:11434 jarvis
+          docker run -d --name jarvis -p 11434:11434 -v "$(mktemp -d):/data" jarvis
           sleep 5
-          curl --fail http://localhost:11434/api/tags || (docker logs jarvis; exit 1)
+          docker exec jarvis python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:11434/api/tags').read())" || (docker logs jarvis; exit 1)
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:11434/memory/data)" = 403

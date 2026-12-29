@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Geheugen van Jarvis</title>
+<style>
+:root{--bg:#f4f5f3;--card:#fff;--ink:#1d2321;--soft:#5d6865;--line:#dde1de;--accent:#0b6b5d;--on:#fff;--danger:#a8321f;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#131716;--card:#1c2220;--ink:#e6ebe8;--soft:#9aa7a2;--line:#2e3734;--accent:#5cc7b4;--on:#0d1614;--danger:#f0907e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:1.75rem 1rem 4rem}
+h1{font-size:1.6rem;line-height:1.2;margin:0 0 .25rem}
+h2{font-size:1.1rem;margin:2.25rem 0 .25rem}
+p{margin:0}.soft{color:var(--soft);font-size:.9rem}
+.guest{margin-top:1rem;padding:.75rem 1rem;border:1px solid var(--accent);border-radius:8px}
+form{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin-top:1.25rem}
+input[type=text],input[type=search]{flex:1 1 14rem;min-width:0;padding:.6rem .75rem;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit}
+button{font:inherit;min-height:2.5rem;padding:.35rem .8rem;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink);cursor:pointer}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--on)}
+button.danger{color:var(--danger)}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+ul{list-style:none;margin:.75rem 0 0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:10px}
+li{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;padding:.7rem 1rem;border-top:1px solid var(--line)}
+li:first-child{border-top:0}
+.body{flex:1 1 16rem;min-width:0;overflow-wrap:anywhere}
+.acts{display:flex;gap:.4rem;margin-left:auto}
+.empty{color:var(--soft)}
+#error{color:var(--danger);margin-top:.75rem;min-height:1.5rem}
+.row{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin-top:.75rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Geheugen van Jarvis</h1>
+<p class="soft" id="status">Laden…</p>
+<p class="guest" id="guest" hidden>Gastmodus staat aan. Jarvis onthoudt nu niets en gebruikt dit geheugen niet.</p>
+
+<form id="add">
+<input type="text" id="text" maxlength="500" placeholder="Iets toevoegen, bijvoorbeeld: Drinkt liever thee dan koffie." aria-label="Nieuwe herinnering" required>
+<label><input type="checkbox" id="sensitive"> Gevoelig</label>
+<button class="main">Toevoegen</button>
+</form>
+<p id="error" role="alert"></p>
+
+<input type="search" id="search" placeholder="Zoeken" aria-label="Zoeken">
+
+<h2>Wat hij weet</h2>
+<p class="soft">Verwijder je iets, dan gaan ook de gesprekken weg waar het vandaan komt.</p>
+<ul id="ordinary"></ul>
+
+<h2>Gevoelig, op jouw verzoek onthouden</h2>
+<p class="soft">Jarvis begint hier nooit zelf over.</p>
+<ul id="private"></ul>
+
+<h2>Gesprekken</h2>
+<p class="soft">Worden na 30 dagen verwijderd.</p>
+<ul id="turns"></ul>
+
+<div class="row"><button id="review">Nu bijwerken</button><span class="soft">Leest de nieuwe gesprekken meteen, in plaats van vannacht.</span></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let state = {memories: [], turns: []};
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+const when = text => new Date(text).toLocaleString("nl-NL", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
+
+async function load() {
+  try {
+    const response = await fetch("memory/data");
+    if (!response.ok) throw new Error();
+    state = await response.json();
+    render();
+  } catch { $("status").textContent = "Het geheugen kon niet worden geladen. Ververs de pagina."; }
+}
+
+async function change(body) {
+  $("error").textContent = "";
+  try {
+    const response = await fetch("memory/change", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (!response.ok) { $("error").textContent = (await response.json()).error; return false; }
+  } catch { $("error").textContent = "Geen verbinding met Jarvis."; return false; }
+  await load();
+  return true;
+}
+
+// Deleting is final, so the button asks once more in place.
+function deleteButton(action, id, label) {
+  const button = el("button", {type: "button", className: "danger", textContent: "Verwijderen", ariaLabel: "Verwijderen: " + label});
+  button.onclick = () => {
+    if (button.dataset.sure) { button.disabled = true; change({action, id}).then(ok => { if (!ok) button.disabled = false; }); return; }
+    button.dataset.sure = "1";
+    button.textContent = "Zeker weten?";
+    setTimeout(() => { delete button.dataset.sure; button.textContent = "Verwijderen"; }, 4000);
+  };
+  return button;
+}
+
+function memoryRow(memory) {
+  const note = memory.explicit ? "op verzoek" : memory.mentions === 1 ? "een keer genoemd" : memory.mentions + " keer genoemd";
+  const row = el("li");
+  const edit = el("button", {type: "button", textContent: "Wijzigen"});
+  edit.onclick = () => {
+    const input = el("input", {type: "text", value: memory.text, maxLength: 500, ariaLabel: "Herinnering wijzigen"});
+    const save = el("button", {type: "button", className: "main", textContent: "Opslaan"});
+    const cancel = el("button", {type: "button", textContent: "Annuleren"});
+    save.onclick = () => change({action: "edit", id: memory.id, text: input.value});
+    cancel.onclick = render;
+    input.onkeydown = event => { if (event.key === "Enter") save.click(); if (event.key === "Escape") render(); };
+    row.replaceChildren(input, el("div", {className: "acts"}, save, cancel));
+    input.focus();
+  };
+  row.append(
+    el("div", {className: "body"}, el("div", {textContent: memory.text}), el("div", {className: "soft", textContent: note + ", " + when(memory.updated_at)})),
+    el("div", {className: "acts"}, edit, deleteButton("delete_memory", memory.id, memory.text)));
+  return row;
+}
+
+function turnRow(turn) {
+  return el("li", {},
+    el("div", {className: "body"},
+      el("div", {textContent: turn.user_text}),
+      el("div", {className: "soft", textContent: "Jarvis: " + turn.reply}),
+      el("div", {className: "soft", textContent: when(turn.created_at)})),
+    el("div", {className: "acts"}, deleteButton("delete_turn", turn.id, turn.user_text)));
+}
+
+function fill(id, rows, empty) {
+  $(id).replaceChildren(...(rows.length ? rows : [el("li", {className: "empty", textContent: empty})]));
+}
+
+function render() {
+  const query = $("search").value.trim().toLowerCase();
+  const has = text => text.toLowerCase().includes(query);
+  const found = state.memories.filter(memory => has(memory.text));
+  const none = query ? "Niets gevonden." : "";
+  fill("ordinary", found.filter(m => !m.sensitive).map(memoryRow), none || "Nog niets. Praat met Jarvis, dan vult dit zich vanzelf.");
+  fill("private", found.filter(m => m.sensitive).map(memoryRow), none || "Niets.");
+  fill("turns", state.turns.filter(t => has(t.user_text + " " + t.reply)).map(turnRow), none || "Nog geen gesprekken.");
+  $("guest").hidden = !state.guest_mode;
+  $("status").textContent = state.last_review ? "Laatst bijgewerkt: " + when(state.last_review) : "Nog niet bijgewerkt. Dat gebeurt elke nacht.";
+}
+
+$("search").oninput = render;
+$("add").onsubmit = async event => {
+  event.preventDefault();
+  if (await change({action: "add", text: $("text").value, sensitive: $("sensitive").checked})) event.target.reset();
+};
+$("review").onclick = async event => {
+  event.target.disabled = true;
+  event.target.textContent = "Bezig…";
+  await change({action: "review"});
+  event.target.disabled = false;
+  event.target.textContent = "Nu bijwerken";
+};
+load();
+</script>
+</body>
+</html>
