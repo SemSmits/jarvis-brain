@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -54,6 +55,8 @@ class Turn:
     messages: list[dict[str, Any]]
     system: list[dict[str, Any]]
     notes: Notes | None
+    # Where this turn starts in the messages, right after the question.
+    new_from: int = 0
     started: float = field(default_factory=time.monotonic)
     rounds: int = 0
     container: str | None = None
@@ -66,6 +69,7 @@ class Turn:
 
 
 ToolCalls = list[tuple[str, dict[str, Any]]]
+Messages = list[dict[str, Any]]
 
 
 class Brain:
@@ -76,6 +80,8 @@ class Brain:
         self.has_key = has_key
         self._pending: dict[str, Turn] = {}
         self._conversations: dict[str, tuple[int, float]] = {}
+        # What was said and done in earlier turns, including the brain's own tools.
+        self._finished: dict[str, tuple[Messages, float]] = {}
 
     async def respond(self, request: ChatRequest) -> AsyncIterator[str | ToolCalls]:
         """Yield text, and at most one list of tool calls at the end. Always says something."""
@@ -102,11 +108,13 @@ class Brain:
     async def _start(self, request: ChatRequest) -> Turn:
         guest = await self.guest_mode.is_on()
         notes = None if guest else Notes(self._conversation(request.history))
+        messages = [*self._past(request, guest), {"role": "user", "content": request.question}]
         return Turn(
             question=request.question,
-            messages=[*request.history, {"role": "user", "content": request.question}],
+            messages=messages,
             system=self._system(request.persona, notes),
             notes=notes,
+            new_from=len(messages),
         )
 
     async def _resume(self, request: ChatRequest) -> Turn:
@@ -123,37 +131,31 @@ class Brain:
     @staticmethod
     def _rebuild(request: ChatRequest, turn: Turn) -> Turn:
         """The app restarted halfway: continue with what Home Assistant still knows."""
-        short_names = {full: short for short, full in request.tool_names.items()}
-        waiting: list[str] = []
-        for number, message in enumerate(request.tail):
-            if message["role"] == "assistant":
-                content = [{"type": "text", "text": message["content"]}] if (message.get("content") or "").strip() else []
-                for position, call in enumerate(message.get("tool_calls") or []):
-                    call_id = f"rebuilt_{number}_{position}"
-                    waiting.append(call_id)
-                    name = call["function"]["name"]
-                    arguments = call["function"].get("arguments") or {}
-                    content.append(
-                        {"type": "tool_use", "id": call_id, "name": short_names.get(name, name), "input": arguments}
-                    )
-                if content:
-                    turn.messages.append({"role": "assistant", "content": content})
-                turn.rounds += 1
-            elif message["role"] == "tool" and waiting:
-                text = message.get("content") or ""
-                result = _tool_result(waiting.pop(0), text, _failed(text))
-                if turn.messages[-1]["role"] == "user":
-                    turn.messages[-1]["content"].append(result)
-                else:
-                    turn.messages.append({"role": "user", "content": [result]})
-                turn.answered += 1
+        turn.messages += _to_claude(request.tail, request, "tail")
+        turn.rounds = sum(message["role"] == "assistant" for message in request.tail)
+        turn.answered = sum(message["role"] == "tool" for message in request.tail)
         return turn
+
+    def _past(self, request: ChatRequest, guest: bool) -> Messages:
+        """Earlier turns with their tool calls. Without those Claude thinks it never did what it said."""
+        starts = [i for i, message in enumerate(request.history) if message["role"] == "user"]
+        past: Messages = []
+        for start, end in zip(starts, [*starts[1:], len(request.history)], strict=False):
+            question = request.history[start].get("content") or ""
+            if not question.strip():
+                continue
+            past.append({"role": "user", "content": question})
+            known = self._finished.get(_talk_key(request.history[:start], question))
+            if known and not guest:
+                past += known[0]
+            else:
+                past += _to_claude(request.history[start + 1 : end], request, f"past{start}")
+        return past
 
     @staticmethod
     def _key(request: ChatRequest) -> str:
         """Home Assistant sends no id, so recognize a turn by the conversation before it."""
-        talk = [message["content"] for message in request.history] + [request.question]
-        return hashlib.sha256(json.dumps(talk).encode()).hexdigest()
+        return _talk_key(request.history, request.question)
 
     def _conversation(self, history: list[dict[str, Any]]) -> int:
         """Find the conversation this history belongs to, or start a new one."""
@@ -162,7 +164,7 @@ class Brain:
             text: known for text, known in self._conversations.items() if now - known[1] < CONVERSATION_SECONDS
         }
         for message in reversed(history):
-            if message["role"] == "user" and message["content"] in self._conversations:
+            if message["role"] == "user" and message.get("content") in self._conversations:
                 return self._conversations[message["content"]][0]
         return self.store.start_conversation()
 
@@ -241,7 +243,10 @@ class Brain:
         notes = turn.notes
         if notes is None or not turn.reply.strip():
             return
-        self._conversations[turn.question] = (notes.conversation_id, time.monotonic())
+        now = time.monotonic()
+        self._conversations[turn.question] = (notes.conversation_id, now)
+        self._finished = {key: known for key, known in self._finished.items() if now - known[1] < CONVERSATION_SECONDS}
+        self._finished[self._key(request)] = (_for_later(turn.messages[turn.new_from :]), now)
         # A request to forget would itself repeat what had to be forgotten.
         if notes.forgot:
             return
@@ -249,6 +254,61 @@ class Brain:
         if turn_id is not None:
             for memory_id in notes.new_memories:
                 self.store.link(memory_id, [turn_id])
+
+
+def _talk_key(history: Messages, question: str) -> str:
+    talk = [
+        message["content"]
+        for message in history
+        if message["role"] in ("user", "assistant") and (message.get("content") or "").strip()
+    ]
+    return hashlib.sha256(json.dumps([*talk, question]).encode()).hexdigest()
+
+
+def _to_claude(messages: Messages, request: ChatRequest, prefix: str) -> Messages:
+    """Home Assistant's messages without ids, as Claude wants them: every call directly followed by its result."""
+    short_names = {full: short for short, full in request.tool_names.items()}
+    converted: Messages = []
+    for number, message in enumerate(messages):
+        if message["role"] != "assistant":
+            continue
+        content = [{"type": "text", "text": message["content"]}] if (message.get("content") or "").strip() else []
+        given = []
+        for later in messages[number + 1 :]:
+            if later["role"] != "tool":
+                break
+            given.append(later.get("content") or "")
+        results = []
+        for position, call in enumerate(message.get("tool_calls") or []):
+            call_id = f"{prefix}_{number}_{position}"
+            name = call["function"]["name"]
+            name = short_names.get(name, re.sub(r"[^a-zA-Z0-9_-]", "_", name)[:64])
+            arguments = call["function"].get("arguments") or {}
+            content.append({"type": "tool_use", "id": call_id, "name": name, "input": arguments})
+            text = given[position] if position < len(given) else "Result unknown."
+            results.append(_tool_result(call_id, text, _failed(text)))
+        if content:
+            converted.append({"role": "assistant", "content": content})
+        if results:
+            converted.append({"role": "user", "content": results})
+    return converted
+
+
+def _for_later(messages: Messages) -> Messages:
+    """Only what a later turn needs: spoken text, tool calls and short results."""
+    kept: Messages = []
+    for message in messages:
+        content = []
+        for block in message["content"]:
+            if block["type"] == "text":
+                content.append({"type": "text", "text": block["text"]})
+            elif block["type"] == "tool_use":
+                content.append({key: block[key] for key in ("type", "id", "name", "input")})
+            elif block["type"] == "tool_result":
+                content.append({**block, "content": block["content"][:2000]})
+        if content:
+            kept.append({"role": message["role"], "content": content})
+    return kept
 
 
 def _memory_line(memory: Any) -> str:

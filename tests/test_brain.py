@@ -176,3 +176,40 @@ def test_conversation_is_never_logged(store, caplog):
 
 def test_missing_key(store):
     assert respond(Brain(None, store, FakeGuestMode(), False), "Hoi")[0] == NO_KEY
+
+
+def test_later_questions_still_show_what_was_done(store):
+    brain = make(store, tool_events(("light_set", {"a": 1})), text_events("Klaar"), text_events("Ja"))
+    respond(brain, "Lamp aan")
+    done = [call_message(("light.set", {"a": 1})), result_message("gelukt")]
+    respond(brain, "Lamp aan", tail=done)
+    before = [{"role": "user", "content": "Lamp aan"}, *done, {"role": "assistant", "content": "Klaar"}]
+    # A fresh brain only has what Home Assistant sends along.
+    for current in (brain, make(store, text_events("Ja"))):
+        respond(current, "Is dat gelukt?", before=before)
+        messages = current.llm.requests[-1]["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant", "user", "assistant", "user"]
+        (call,), (result,) = messages[1]["content"], messages[2]["content"]
+        assert (call["type"], call["name"], call["id"]) == ("tool_use", "light_set", result["tool_use_id"])
+        assert "gelukt" in result["content"]
+
+
+def test_own_tools_are_also_remembered_within_a_conversation(store):
+    call = ("memory_remember", {"text": "Houdt van thee", "sensitive": False})
+    brain = make(store, tool_events(call), text_events("Genoteerd"), text_events("Ja"))
+    respond(brain, "Onthoud thee")
+    before = [{"role": "user", "content": "Onthoud thee"}, {"role": "assistant", "content": "Genoteerd"}]
+    respond(brain, "Heb je dat echt gedaan?", before=before)
+    assert "Stored as" in json.dumps(brain.llm.requests[-1]["messages"])
+    brain.guest_mode.on = True
+    respond(brain, "En nu?", before=before)
+    assert "Stored as" not in json.dumps(brain.llm.requests[-1]["messages"])
+
+
+def test_call_without_result_in_the_history(store):
+    brain = make(store, text_events("Ja"))
+    before = [{"role": "user", "content": "x"}, call_message(("light.set", {}), ("light.set", {})), result_message()]
+    respond(brain, "y", before=before)
+    messages = brain.llm.requests[0]["messages"]
+    ids = [b["id"] for b in messages[1]["content"]]
+    assert [b["tool_use_id"] for b in messages[2]["content"]] == ids

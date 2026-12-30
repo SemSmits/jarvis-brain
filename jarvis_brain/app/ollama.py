@@ -31,6 +31,7 @@ class ChatRequest:
     """Home Assistant sends the whole conversation every time, also between tool calls."""
 
     persona: str = ""
+    # Everything before the question, as sent: text, tool calls and their results.
     history: list[dict[str, Any]] = field(default_factory=list)
     question: str = ""
     # What happened since the question: tool calls and their results.
@@ -46,13 +47,9 @@ def parse_request(body: dict[str, Any]) -> ChatRequest:
     asked = [i for i, m in enumerate(talk) if m["role"] == "user" and (m.get("content") or "").strip()]
     if not asked:
         return ChatRequest(persona)
-    history = [
-        {"role": m["role"], "content": m["content"]}
-        for m in talk[: asked[-1]]
-        if m["role"] in ("user", "assistant") and (m.get("content") or "").strip()
-    ]
+    history = talk[: asked[-1]]
     while history and history[0]["role"] != "user":
-        history.pop(0)
+        history = history[1:]
 
     tools, names = [], {}
     for tool in body.get("tools") or []:
